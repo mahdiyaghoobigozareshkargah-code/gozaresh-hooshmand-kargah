@@ -485,4 +485,16 @@ function makeMultiDayPDF(){
   for(let [title,key,heads] of pdfTables){
    let rows=d[key]||[]; if(!rows.length)continue;
    page+='<h2>'+title+'</h2><table><thead><tr>'+heads.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>';
-   rows.forEach(r=>{page+='<tr>'+r.map(v=>'
+   rows.forEach(r=>{page+='<tr>'+r.map(v=>'<td>'+esc(v||'—')+'</td>').join('')+'</tr>'});
+   page+='</tbody></table>';
+  }
+  pages.push(page);
+ }
+ pack.innerHTML=pages.join('');
+ document.body.classList.add('printpack');
+ setTimeout(()=>{window.print();document.body.classList.remove('printpack')},300);
+}
+
+updateDate();loadDay();renderArchive();
+if(!navigator.onLine) setDriveStatus('آفلاین — ذخیره محلی فعال');
+</script></body></html>
