@@ -10,6 +10,7 @@
 header{background:var(--green);color:white;padding:12px 14px;position:sticky;top:0;z-index:5;box-shadow:0 2px 8px #0002}
 h1{font-size:17px;margin:0 0 8px}.bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.bar button,.btn{border:1px solid #c5d4c5;border-radius:8px;background:white;color:#203b29;padding:7px 10px;font:inherit}
 header .bar button{background:#ffffff18;color:white;border-color:#ffffff66}
+.sync-pill{font-size:11px;background:#ffffff14;border:1px solid #ffffff44;color:#fff;padding:5px 9px;border-radius:8px}
 main{max-width:1050px;margin:auto;padding:10px}
 .panel{background:white;border:1px solid var(--line);border-radius:10px;margin:9px 0;overflow:hidden}
 .panel h2{font-size:14px;margin:0;background:var(--pale);padding:8px 10px;color:#244b35}
@@ -37,7 +38,6 @@ button{cursor:pointer}.foot{font-size:11px;color:#657267;padding:12px;text-align
 .barfill{height:100%;background:#54835d;border-radius:10px}
 @media(max-width:650px){.analytics-cards{grid-template-columns:repeat(2,minmax(0,1fr))}.datebar input{min-width:130px}}
 
-
 #pdfPack{display:none}
 @media print{
  body.printpack>header{display:none!important}
@@ -54,7 +54,6 @@ button{cursor:pointer}.foot{font-size:11px;color:#657267;padding:12px;text-align
  body.printpack #pdfPack .pdfnotes{font-size:9px;white-space:pre-wrap;border:1px solid #aaa;padding:5px;min-height:20px}
  @page{size:A4 portrait;margin:8mm}
 }
-
 
 .archive-list{display:flex;flex-direction:column;gap:12px}
 .archive-day{border:1px solid #b9c8b7;border-radius:9px;overflow:hidden;background:#fff;scroll-margin-top:70px}
@@ -76,6 +75,8 @@ button{cursor:pointer}.foot{font-size:11px;color:#657267;padding:12px;text-align
 <div class="bar">
 <button onclick="changeDay(-1)">روز قبل</button><button onclick="goToday()">امروز</button><button onclick="changeDay(1)">روز بعد</button>
 <button onclick="saveAll()">ذخیره گزارش</button><button onclick="openArchive()">آرشیو همه گزارش‌ها</button><button onclick="window.print()">چاپ / PDF</button>
+<button onclick="connectDrive()">اتصال به گوگل درایو</button><button onclick="syncWithDrive()">سینک با درایو</button>
+<span id="driveSyncStatus" class="sync-pill">درایو: آماده</span>
 </div>
 </header>
 <main>
@@ -140,16 +141,26 @@ button{cursor:pointer}.foot{font-size:11px;color:#657267;padding:12px;text-align
 <div class="actions no-print">
 <button class="btn" onclick="saveAll()">ذخیره گزارش این روز</button><button class="btn" onclick="exportBackup()">خروجی پشتیبان</button><label class="btn">بازیابی پشتیبان<input type="file" accept="application/json" onchange="importBackup(event)" hidden></label><button class="btn danger" onclick="clearDay()">پاک‌کردن گزارش این روز</button>
 </div>
-<p class="foot">اطلاعات در حافظه مرورگر همین دستگاه ذخیره می‌شود. مرتباً خروجی پشتیبان بگیرید تا گزارش‌ها از دست نروند.</p>
+<p class="foot">اطلاعات ابتدا در حافظه مرورگر همین دستگاه ذخیره می‌شوند و در صورت اتصال به گوگل درایو، همگام‌سازی می‌گردند. برای امنیت بیشتر، دوره‌ای خروجی پشتیبان بگیرید.</p>
 </main>
 <script>
 const ids=['personnel','activities','materials','purchases','equipment','future','issues'];
+const STORAGE_KEY='smartSiteReports';
+const PENDING_KEY='smartSiteDrivePending_v1';
+const DRIVE_CLIENT_ID='713417922921-2k8pir8vpmq2hh52ctsi1ute7todnoqn.apps.googleusercontent.com';
+const DRIVE_SCOPE='https://www.googleapis.com/auth/drive.appdata';
+const DRIVE_FILE_NAME='smart_site_reports_db.json';
+
 let currentDate=toISO(new Date());
+let driveAccessToken=null;
+let driveFileId=null;
+let driveTokenClient=null;
+
 const $=id=>document.getElementById(id);
 function pad(n){return String(n).padStart(2,'0')}
 function toISO(d){return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())}
 function parseISO(s){let [y,m,d]=s.split('-').map(Number);return new Date(y,m-1,d,12)}
-// Persian calendar conversion via the browser's built-in Persian calendar.
+
 const persianParts = new Intl.DateTimeFormat('en-US-u-ca-persian', {
   year:'numeric', month:'numeric', day:'numeric'
 });
@@ -168,7 +179,6 @@ function jalaliToISO(s){
  if(parts.length!==3||parts.some(x=>!Number.isFinite(x))) throw Error('تاریخ را به شکل سال/ماه/روز شمسی وارد کن؛ مثلاً ۱۴۰۵/۰۹/۰۵');
  let [jy,jm,jd]=parts;
  if(jm<1||jm>12||jd<1||jd>31) throw Error('روز یا ماه معتبر نیست');
- // Search Gregorian days around the matching Gregorian year and compare actual Persian-calendar parts.
  let begin=new Date(jy+621,0,1,12), finish=new Date(jy+623,0,1,12);
  for(let d=new Date(begin);d<finish;d.setDate(d.getDate()+1)){
    let pp={};persianParts.formatToParts(d).forEach(x=>{if(x.type==='year'||x.type==='month'||x.type==='day')pp[x.type]=Number(x.value)});
@@ -190,15 +200,221 @@ function addRow(id,vals=[]){let body=$(id).querySelector('tbody'),tr=document.cr
 function renumber(id){[...$(id).querySelector('tbody').rows].forEach((r,i)=>r.cells[0].textContent=i+1)}
 function tableData(id){return [...$(id).querySelector('tbody').rows].map(r=>[...r.cells].slice(1,-1).map(c=>c.querySelector('input')?.value||''))}
 function setTable(id,data){$(id).querySelector('tbody').innerHTML='';(data||[]).forEach(r=>addRow(id,r))}
-function collect(){let o={};ids.forEach(id=>o[id]=tableData(id));['weather','minTemp','maxTemp'].forEach(id=>o[id]=$(id).value);return o}
-function store(){try{return JSON.parse(localStorage.getItem('smartSiteReports')||'{}')}catch(e){return {}}}
-function saveAll(show=true){let db=store();db.days=db.days||{};db.days[currentDate]=collect();localStorage.setItem('smartSiteReports',JSON.stringify(db));if(show)alert('گزارش '+jalaliFa(currentDate)+' ذخیره شد.');renderAnalytics();renderArchive()}
-function loadDay(){let o=store().days?.[currentDate]||{};ids.forEach(id=>setTable(id,o[id]||[]));['weather','minTemp','maxTemp'].forEach(id=>$(id).value=o[id]||'');renderPrevious();renderAnalytics()}
+function collect(){
+ let o={updatedAt:new Date().toISOString()};
+ ids.forEach(id=>o[id]=tableData(id));
+ ['weather','minTemp','maxTemp'].forEach(id=>o[id]=$(id).value);
+ return o;
+}
+function store(){
+ try{
+   const raw=JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}');
+   if(raw && typeof raw==='object'){
+     raw.days=raw.days||{};
+     return raw;
+   }
+ }catch(e){}
+ return {days:{}};
+}
+function writeStore(db){
+ db.days=db.days||{};
+ localStorage.setItem(STORAGE_KEY,JSON.stringify(db));
+}
+function setDriveStatus(msg){
+ if($('driveSyncStatus')) $('driveSyncStatus').textContent='درایو: '+msg;
+}
+function saveAll(show=true){
+ let db=store();
+ db.days[currentDate]=collect();
+ writeStore(db);
+ localStorage.setItem(PENDING_KEY,'1');
+ if(show)alert('گزارش '+jalaliFa(currentDate)+' ذخیره شد.');
+ renderAnalytics();
+ renderArchive();
+ if(navigator.onLine && driveAccessToken){
+   syncWithDrive(true);
+ }else if(!navigator.onLine){
+   setDriveStatus('آفلاین (در صف سینک)');
+ }else{
+   setDriveStatus('تغییر محلی ذخیره شد');
+ }
+}
+function loadDay(){
+ let o=store().days?.[currentDate]||{};
+ ids.forEach(id=>setTable(id,o[id]||[]));
+ ['weather','minTemp','maxTemp'].forEach(id=>$(id).value=o[id]||'');
+ renderPrevious();
+ renderAnalytics();
+}
 function renderPrevious(){let p=store().days?.[offset(currentDate,-1)];if(!p){$('previousSummary').textContent='برای روز قبل گزارشی ثبت نشده است.';return}let a=p.activities||[];$('previousSummary').textContent='فعالیت‌های ثبت‌شده: '+a.length+' مورد. '+a.slice(0,3).map(x=>x[0]+' ('+(x[2]||'بدون محل')+')').join('، ')}
 function copyPrevious(){let p=store().days?.[offset(currentDate,-1)];if(!p){alert('گزارشی برای روز قبل پیدا نشد.');return}ids.forEach(id=>{if(p[id]?.length)setTable(id,p[id])});saveAll(false);alert('ردیف‌های روز قبل منتقل شد؛ اطلاعات را مطابق وضعیت امروز اصلاح کن.')}
-function clearDay(){if(!confirm('گزارش این روز پاک شود؟'))return;let db=store();if(db.days)delete db.days[currentDate];localStorage.setItem('smartSiteReports',JSON.stringify(db));loadDay()}
+function clearDay(){if(!confirm('گزارش این روز پاک شود؟'))return;let db=store();if(db.days)delete db.days[currentDate];writeStore(db);localStorage.setItem(PENDING_KEY,'1');loadDay();renderArchive()}
 function exportBackup(){saveAll(false);let blob=new Blob([JSON.stringify(store(),null,2)],{type:'application/json'}),a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='backup-gozaresh-kargah.json';a.click();URL.revokeObjectURL(a.href)}
-function importBackup(e){let f=e.target.files[0];if(!f)return;let r=new FileReader();r.onload=()=>{try{localStorage.setItem('smartSiteReports',JSON.stringify(JSON.parse(r.result)));loadDay();alert('پشتیبان بازیابی شد.')}catch(err){alert('فایل پشتیبان معتبر نیست.')}};r.readAsText(f)}
+function importBackup(e){
+ let f=e.target.files[0];if(!f)return;
+ let r=new FileReader();
+ r.onload=()=>{
+   try{
+     const incoming=JSON.parse(r.result);
+     const current=store();
+     const mergedDays=mergeDaysSafely(current.days||{}, incoming.days||incoming||{});
+     writeStore({days:mergedDays});
+     localStorage.setItem(PENDING_KEY,'1');
+     loadDay();renderArchive();renderAnalytics();
+     alert('پشتیبان با حفظ سوابق ادغام و بازیابی شد.');
+   }catch(err){alert('فایل پشتیبان معتبر نیست.')}
+ };
+ r.readAsText(f);
+}
+
+function mergeDaysSafely(localDays, remoteDays){
+ const out={...(remoteDays||{})};
+ Object.entries(localDays||{}).forEach(([dateKey, lDay])=>{
+   if(!out[dateKey]){
+     out[dateKey]=lDay;
+     return;
+   }
+   const rDay=out[dateKey];
+   const lTime=Date.parse(lDay?.updatedAt||0)||0;
+   const rTime=Date.parse(rDay?.updatedAt||0)||0;
+   if(lTime>=rTime){
+     out[dateKey]=lDay;
+   }else{
+     out[dateKey]={...rDay, _localBackup:lDay};
+   }
+ });
+ return out;
+}
+
+function ensureDriveClient(){
+ if(driveTokenClient || !window.google?.accounts?.oauth2) return false;
+ driveTokenClient=google.accounts.oauth2.initTokenClient({
+   client_id:DRIVE_CLIENT_ID,
+   scope:DRIVE_SCOPE,
+   callback:async(resp)=>{
+     if(resp.error){
+       setDriveStatus('خطا در اتصال');
+       return;
+     }
+     driveAccessToken=resp.access_token;
+     setDriveStatus('متصل شد');
+     await syncWithDrive(true);
+   }
+ });
+ return true;
+}
+
+function connectDrive(){
+ if(!navigator.onLine){
+   localStorage.setItem(PENDING_KEY,'1');
+   setDriveStatus('آفلاین — پس از اتصال سینک می‌شود');
+   return;
+ }
+ if(!ensureDriveClient()){
+   setDriveStatus('در حال بارگذاری گوگل...');
+   setTimeout(()=>{
+     if(ensureDriveClient()) driveTokenClient.requestAccessToken({prompt:''});
+     else setDriveStatus('سرویس گوگل در دسترس نیست');
+   },600);
+   return;
+ }
+ driveTokenClient.requestAccessToken({prompt:''});
+}
+
+async function getOrCreateDriveFile(){
+ const q=encodeURIComponent(`name='${DRIVE_FILE_NAME}' and trashed=false`);
+ const res=await fetch(`https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name)`,{
+   headers:{Authorization:`Bearer ${driveAccessToken}`}
+ });
+ if(!res.ok) throw new Error('Drive list error');
+ const data=await res.json();
+ if(data.files && data.files.length){
+   driveFileId=data.files[0].id;
+   return driveFileId;
+ }
+ const createRes=await fetch('https://www.googleapis.com/drive/v3/files?fields=id',{
+   method:'POST',
+   headers:{
+     Authorization:`Bearer ${driveAccessToken}`,
+     'Content-Type':'application/json'
+   },
+   body:JSON.stringify({name:DRIVE_FILE_NAME, parents:['appDataFolder']})
+ });
+ if(!createRes.ok) throw new Error('Drive create error');
+ const created=await createRes.json();
+ driveFileId=created.id;
+ return driveFileId;
+}
+
+async function syncWithDrive(silent=false){
+ saveAll(false);
+ if(!navigator.onLine){
+   localStorage.setItem(PENDING_KEY,'1');
+   setDriveStatus('آفلاین (در صف سینک)');
+   if(!silent) alert('اینترنت قطع است؛ گزارش به‌صورت محلی ذخیره شد و پس از اتصال سینک خواهد شد.');
+   return;
+ }
+ if(!driveAccessToken){
+   localStorage.setItem(PENDING_KEY,'1');
+   setDriveStatus('نیاز به اتصال مجدد');
+   if(!silent) connectDrive();
+   return;
+ }
+ try{
+   setDriveStatus('در حال همگام‌سازی...');
+   const fileId=await getOrCreateDriveFile();
+   const dlRes=await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,{
+     headers:{Authorization:`Bearer ${driveAccessToken}`}
+   });
+   let remoteDays={};
+   if(dlRes.ok){
+     const txt=await dlRes.text();
+     if(txt && txt.trim()){
+       const parsed=JSON.parse(txt);
+       remoteDays=parsed.days || parsed || {};
+     }
+   }
+   const localDb=store();
+   const mergedDays=mergeDaysSafely(localDb.days||{}, remoteDays);
+   writeStore({days:mergedDays});
+
+   const payload=JSON.stringify({
+     app:'smart-site-reports',
+     syncedAt:new Date().toISOString(),
+     days:mergedDays
+   });
+   const upRes=await fetch(`https://www.googleapis.com/drive/v3/upload/files/${fileId}?uploadType=media`,{
+     method:'PATCH',
+     headers:{
+       Authorization:`Bearer ${driveAccessToken}`,
+       'Content-Type':'application/json; charset=UTF-8'
+     },
+     body:payload
+   });
+   if(!upRes.ok) throw new Error('Drive upload error');
+   localStorage.removeItem(PENDING_KEY);
+   loadDay();
+   renderArchive();
+   renderAnalytics();
+   setDriveStatus('همگام شد ('+new Date().toLocaleTimeString('fa-IR')+')');
+   if(!silent) alert('همگام‌سازی دوطرفه با گوگل درایو انجام شد.');
+ }catch(err){
+   localStorage.setItem(PENDING_KEY,'1');
+   setDriveStatus('خطا — در صف ماند');
+   if(!silent) alert('همگام‌سازی با خطا مواجه شد؛ اطلاعات محلی حفظ شده‌اند.');
+ }
+}
+
+window.addEventListener('online',()=>{
+ if(localStorage.getItem(PENDING_KEY)==='1'){
+   if(driveAccessToken) syncWithDrive(true);
+   else setDriveStatus('اینترنت وصل شد — دکمه اتصال را بزنید');
+ }else{
+   setDriveStatus('آنلاین');
+ }
+});
+window.addEventListener('offline',()=>setDriveStatus('آفلاین — ذخیره محلی فعال'));
+
 function renderAnalytics(){
  let db=store(),days=db.days||{},range=$('analyticsRange')?.value||'30',keys=Object.keys(days).sort();
  if(range!=='all'){let cutoff=offset(currentDate,-Number(range)+1);keys=keys.filter(k=>k>=cutoff&&k<=currentDate)}
@@ -263,21 +479,10 @@ function makeMultiDayPDF(){
  let pages=[];
  for(let i=n-1;i>=0;i--){
   let date=offset(currentDate,-i), d=days[date];
-  let page='<div class="pdfpage"><h1>گزارش روزانه کارگاه</h1><div class="pdfmeta"><b>تاریخ شمسی:</b> '+esc(jalaliFa(date))+'　 <b>روز:</b> '+esc(jalaliDayName(date))+
-   (d?('　 <b>هوا:</b> '+esc(d.weather||'—')):'')+'</div>';
+  let page='<div class="pdfpage"><h1>گزارش روزانه کارگاه</h1><div class="pdfmeta"><b>تاریخ شمسی:</b> '+esc(jalaliFa(date))+'  <b>روز:</b> '+esc(jalaliDayName(date))+
+   (d?('  <b>هوا:</b> '+esc(d.weather||'—')):'')+'</div>';
   if(!d){page+='<h2>وضعیت گزارش</h2><div class="pdfnotes">برای این روز گزارشی ثبت نشده است.</div></div>';pages.push(page);continue}
   for(let [title,key,heads] of pdfTables){
    let rows=d[key]||[]; if(!rows.length)continue;
    page+='<h2>'+title+'</h2><table><thead><tr>'+heads.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>';
-   rows.forEach(r=>{page+='<tr>'+r.map(v=>'<td>'+esc(v||'—')+'</td>').join('')+'</tr>'});
-   page+='</tbody></table>';
-  }
-  pages.push(page);
- }
- pack.innerHTML=pages.join('');
- document.body.classList.add('printpack');
- setTimeout(()=>{window.print();document.body.classList.remove('printpack')},300);
-}
-
-updateDate();loadDay();renderArchive();
-</script></body></html>
+   rows.forEach(r=>{page+='<tr>'+r.map(v=>'
